@@ -15,3 +15,8 @@ outreach-support-*.tgz
 app/venv/
 *.tgz
 *.tar.gz
+outreach_context*.txt
+outreach_full_bundle*.txt
+updated_outreach_full_bundle*.txt
+*.tgz
+*.tar.gz
