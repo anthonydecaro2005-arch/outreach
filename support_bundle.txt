@@ -1,0 +1,728 @@
+===== START OF docker-compose.yml =====
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: outreach-app
+    extra_hosts:
+      - "vaughan.sewersquad.plumbing-specialists.com:35.226.196.208"
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - GOOGLE_SA_JSON_BASE64=${GOOGLE_SA_JSON_BASE64}
+      - GOOGLE_SHEET_ID=${GOOGLE_SHEET_ID}
+      - CLOUDFLARE_ACCOUNT_ID=${CLOUDFLARE_ACCOUNT_ID}
+      - CLOUDFLARE_API_TOKEN=${CLOUDFLARE_API_TOKEN}
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
+      - AWS_S3_BUCKET=${AWS_S3_BUCKET}
+      - AWS_REGION=${AWS_REGION}
+      - PROXY_URL=${PROXY_URL}
+      - POLL_INTERVAL_SEC=${POLL_INTERVAL_SEC}
+      - CAPTURE_CONCURRENCY=${CAPTURE_CONCURRENCY}
+      - UPLOAD_CONCURRENCY=${UPLOAD_CONCURRENCY}
+      - MAX_RETRIES=${MAX_RETRIES}
+      - GIF_MAX_BYTES=${GIF_MAX_BYTES}
+      - GIF_WIDTH=${GIF_WIDTH}
+      - SCROLL_SECONDS=${SCROLL_SECONDS}
+      - PAGE_LOAD_TIMEOUT_MS=${PAGE_LOAD_TIMEOUT_MS}
+      - SCROLL_VIEWPORT_W=${SCROLL_VIEWPORT_W}
+      - SCROLL_VIEWPORT_H=${SCROLL_VIEWPORT_H}
+      - QA_SAMPLE_RATE=${QA_SAMPLE_RATE}
+      - ERROR_RATE_PAUSE_THRESHOLD=${ERROR_RATE_PAUSE_THRESHOLD}
+      - DISK_ABORT_THRESHOLD_PCT=${DISK_ABORT_THRESHOLD_PCT}
+      - READY_POLL_TIMEOUT_SEC=${READY_POLL_TIMEOUT_SEC}
+      - READY_POLL_INTERVAL_SEC=${READY_POLL_INTERVAL_SEC}
+      - GLOBAL_CF_FAIL_WINDOW_MIN=${GLOBAL_CF_FAIL_WINDOW_MIN}
+      - GLOBAL_CF_FAIL_THRESHOLD=${GLOBAL_CF_FAIL_THRESHOLD}
+      - GLOBAL_CF_RECOVERY_SUCCESS=${GLOBAL_CF_RECOVERY_SUCCESS}
+# >>> NEW: head-overlay config <<<
+      - TALKING_HEAD_PATH=${TALKING_HEAD_PATH}
+      - OVERLAY_MARGIN=${OVERLAY_MARGIN}
+      - OVERLAY_SCALE_H_PCT=${OVERLAY_SCALE_H_PCT}
+
+    volumes:
+      - /data:/data
+    healthcheck:
+      test: ["CMD","python","-m","main","--health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+===== END OF docker-compose.yml =====
+
+===== START OF Dockerfile =====
+FROM mcr.microsoft.com/devcontainers/python:3.11
+
+# System deps
+RUN apt-get update && apt-get install -y ffmpeg && rm -rf /var/lib/apt/lists/*
+
+# Playwright (pin exact)
+RUN pip install --no-cache-dir playwright==1.46.0 && playwright install chromium --with-deps
+
+# App deps
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
+
+# App code
+WORKDIR /app
+COPY app /app
+
+ENV PYTHONUNBUFFERED=1
+
+# Healthcheck: app must implement `python -m main --health`
+HEALTHCHECK --interval=30s --timeout=5s CMD python -m main --health || exit 1
+
+# Default command
+CMD ["python","-m","main"]
+===== END OF Dockerfile =====
+
+===== START OF requirements.txt =====
+aiohttp==3.9.5
+boto3==1.34.162
+google-auth==2.31.0
+google-api-python-client==2.136.0
+gspread==6.1.2
+oauth2client==4.1.3
+python-dotenv==1.0.1
+requests==2.32.3
+slack_sdk==3.31.0
+tenacity==8.3.0
+===== END OF requirements.txt =====
+
+===== START OF .env.example =====
+GOOGLE_SA_JSON_BASE64=<REDACTED_OR_PLACEHOLDER>
+GOOGLE_SHEET_ID=<REDACTED_OR_PLACEHOLDER>
+CLOUDFLARE_ACCOUNT_ID=<REDACTED_OR_PLACEHOLDER>
+CLOUDFLARE_API_TOKEN=<REDACTED_OR_PLACEHOLDER>
+CLOUDFLARE_WORKERS_SUBDOMAIN=<REDACTED_OR_PLACEHOLDER>
+AWS_ACCESS_KEY_ID=<REDACTED_OR_PLACEHOLDER>
+AWS_SECRET_ACCESS_KEY=<REDACTED_OR_PLACEHOLDER>
+AWS_S3_BUCKET=<REDACTED_OR_PLACEHOLDER>
+AWS_REGION=<REDACTED_OR_PLACEHOLDER>
+SLACK_WEBHOOK_URL=<REDACTED_OR_PLACEHOLDER>
+POLL_INTERVAL_SEC=<REDACTED_OR_PLACEHOLDER>
+CAPTURE_CONCURRENCY=<REDACTED_OR_PLACEHOLDER>
+UPLOAD_CONCURRENCY=<REDACTED_OR_PLACEHOLDER>
+MAX_RETRIES=<REDACTED_OR_PLACEHOLDER>
+SCROLL_SECONDS=<REDACTED_OR_PLACEHOLDER>
+PAGE_LOAD_TIMEOUT_MS=<REDACTED_OR_PLACEHOLDER>
+SCROLL_VIEWPORT_W=<REDACTED_OR_PLACEHOLDER>
+SCROLL_VIEWPORT_H=<REDACTED_OR_PLACEHOLDER>
+GIF_WIDTH=<REDACTED_OR_PLACEHOLDER>
+GIF_MAX_BYTES=<REDACTED_OR_PLACEHOLDER>
+QA_SAMPLE_RATE=<REDACTED_OR_PLACEHOLDER>
+ERROR_RATE_PAUSE_THRESHOLD=<REDACTED_OR_PLACEHOLDER>
+DISK_ABORT_THRESHOLD_PCT=<REDACTED_OR_PLACEHOLDER>
+READY_POLL_TIMEOUT_SEC=<REDACTED_OR_PLACEHOLDER>
+READY_POLL_INTERVAL_SEC=<REDACTED_OR_PLACEHOLDER>
+GLOBAL_CF_FAIL_WINDOW_MIN=<REDACTED_OR_PLACEHOLDER>
+GLOBAL_CF_FAIL_THRESHOLD=<REDACTED_OR_PLACEHOLDER>
+GLOBAL_CF_RECOVERY_SUCCESS=<REDACTED_OR_PLACEHOLDER>
+PROXY_URL=<REDACTED_OR_PLACEHOLDER>
+TALKING_HEAD_PATH=<REDACTED_OR_PLACEHOLDER>
+OVERLAY_MARGIN=<REDACTED_OR_PLACEHOLDER>
+OVERLAY_SCALE_H_PCT=<REDACTED_OR_PLACEHOLDER>
+SCROLL_DOWN_SEC=<REDACTED_OR_PLACEHOLDER>
+SCROLL_UP_SEC=<REDACTED_OR_PLACEHOLDER>
+SCROLL_BURST_MS=<REDACTED_OR_PLACEHOLDER>
+SCROLL_REST_MS_MIN=<REDACTED_OR_PLACEHOLDER>
+SCROLL_REST_MS_MAX=<REDACTED_OR_PLACEHOLDER>
+SCROLL_LONG_REST_EVERY=<REDACTED_OR_PLACEHOLDER>
+SCROLL_LONG_REST_MS_MIN=<REDACTED_OR_PLACEHOLDER>
+SCROLL_LONG_REST_MS_MAX=<REDACTED_OR_PLACEHOLDER>
+SCROLL_BACKSTEP_PCT=<REDACTED_OR_PLACEHOLDER>
+SCROLL_BOTTOM_HOLD_MS=<REDACTED_OR_PLACEHOLDER>
+SCROLL_UP_SPEED_MULT=<REDACTED_OR_PLACEHOLDER>
+SCROLL_MOMENTUM_PCT=<REDACTED_OR_PLACEHOLDER>
+SCROLL_DOWN_SPEED_MULT=<REDACTED_OR_PLACEHOLDER>
+SCROLL_DOWN_VH_PER_SEC=<REDACTED_OR_PLACEHOLDER>
+SCROLL_MOMENTUM_DEPTH=<REDACTED_OR_PLACEHOLDER>
+SCROLL_MOMENTUM_CYCLE_MS=<REDACTED_OR_PLACEHOLDER>
+CAPTURE_TRIM_PAD_MS=<REDACTED_OR_PLACEHOLDER>
+===== END OF .env.example =====
+
+===== START OF app/main.py =====
+import os, sys, time, subprocess, re, json, base64, datetime
+import gspread
+
+POLL = int(os.getenv("POLL_INTERVAL_SEC", "45"))
+SHEET_ID = os.getenv("GOOGLE_SHEET_ID", "").strip()
+SA_B64 = os.getenv("GOOGLE_SA_JSON_BASE64", "").strip()
+MASTER_SHEET_NAME = "Master"
+
+def now_iso():
+    return datetime.datetime.utcnow().replace(microsecond=0).isoformat()+"Z"
+
+def get_ws():
+    if not SA_B64 or not SHEET_ID:
+        print("FATAL: Missing GOOGLE_SA_JSON_BASE64 or GOOGLE_SHEET_ID", flush=True)
+        time.sleep(POLL); sys.exit(1)
+    sa = json.loads(base64.b64decode(SA_B64))
+    gc = gspread.service_account_from_dict(sa)
+    sh = gc.open_by_key(SHEET_ID)
+    return sh.worksheet(MASTER_SHEET_NAME)
+
+def header_map(values):
+    hdr = [h.strip().lower() for h in values[0]]
+    idx = {name:i for i,name in enumerate(hdr)}
+    need = ["first_name","email","website_url","video_link","gif_link","status","error_reason","captured_mode","last_attempt_at","attempts","batch_id"]
+    for n in need:
+        if n not in idx:
+            raise RuntimeError(f"Missing required header: {n}")
+    return idx
+
+def claim_row(ws):
+    z1 = (ws.acell("Z1").value or "").strip().upper()
+    z2 = (ws.acell("Z2").value or "").strip()
+    if z1 != "RUN":
+        print(f"GATE CLOSED (Z1={z1!r}). Sleeping {POLL}s.", flush=True)
+        return None, None, None
+
+    vals = ws.get_all_values()
+    if not vals or len(vals) < 2:
+        print("No data rows.", flush=True)
+        return None, None, None
+    idx = header_map(vals)
+
+    for r in range(1, len(vals)):  # 0=header
+        row = vals[r]
+        status = (row[idx["status"]] if idx["status"] < len(row) else "").strip().lower()
+        batch_id = (row[idx["batch_id"]] if idx["batch_id"] < len(row) else "").strip()
+        url = (row[idx["website_url"]] if idx["website_url"] < len(row) else "").strip()
+        if status == "pending" and (z2 == "" or batch_id == z2) and url:
+            try:
+                attempts = row[idx["attempts"]].strip()
+                attempts_i = int(attempts) if attempts.isdigit() else 0
+            except Exception:
+                attempts_i = 0
+            ws.update_cell(r+1, idx["status"]+1, "processing")
+            ws.update_cell(r+1, idx["last_attempt_at"]+1, now_iso())
+            ws.update_cell(r+1, idx["attempts"]+1, str(attempts_i+1))
+            print(f"CLAIMED row {r+1} batch={batch_id} url={url}", flush=True)
+            return r+1, idx, url
+    print("No pending rows matching Z2. Sleeping.", flush=True)
+    return None, None, None
+
+def run_job(url):
+    print(f"RUN ./run_with_overlay.sh {url}", flush=True)
+    try:
+        p = subprocess.run(
+            ["/bin/bash", "-lc", f"cd /app && ./run_with_overlay.sh '{url}'"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=1800
+        )
+    except subprocess.TimeoutExpired:
+        return None, None, "timeout"
+
+    out = p.stdout or ""
+    print(out, flush=True)
+
+    video = None
+    gif = None
+
+    m1 = re.search(r"(?:VIDEO_URL|video_url|videoLink|video link|video):\s*(https?://\S+)", out, re.I)
+    if m1: video = m1.group(1)
+    m2 = re.search(r"(?:GIF_URL|gif_url|gifLink|gif link|gif):\s*(https?://\S+)", out, re.I)
+    if m2: gif = m2.group(1)
+
+    if not video:
+        for u in re.findall(r"https?://\S+", out):
+            if "watch" in u or "videodelivery" in u or "cloudflare" in u:
+                video = u; break
+    if not gif and video:
+        for u in re.findall(r"https?://\S+", out):
+            if u.lower().endswith(".gif"):
+                gif = u; break
+
+    err = None if p.returncode == 0 else f"exit={p.returncode}"
+    if not video:
+        err = err or "no_video_url_found"
+    return video, gif, err
+
+def write_success(ws, rownum, idx, video, gif):
+    ws.update_cell(rownum, idx["video_link"]+1, video or "")
+    if gif:
+        ws.update_cell(rownum, idx["gif_link"]+1, gif)
+    ws.update_cell(rownum, idx["error_reason"]+1, "")
+    ws.update_cell(rownum, idx["status"]+1, "ready")
+    print(f"WRITEBACK row {rownum}: status=ready", flush=True)
+
+def write_error(ws, rownum, idx, reason):
+    ws.update_cell(rownum, idx["error_reason"]+1, (reason or "unknown")[:500])
+    ws.update_cell(rownum, idx["status"]+1, "error")
+    print(f"WRITEBACK row {rownum}: status=error reason={reason}", flush=True)
+
+def poll_once():
+    try:
+        ws = get_ws()
+        rownum, idx, url = claim_row(ws)
+        if not rownum:
+            return
+        video, gif, err = run_job(url)
+        if err:
+            write_error(ws, rownum, idx, err)
+        else:
+            write_success(ws, rownum, idx, video, gif)
+    except Exception as e:
+        print(f"CRASH: {e}", flush=True)
+
+def health():
+    print("health=ok")
+
+def main():
+    print(f"BOOT: poller running. POLL_INTERVAL_SEC={POLL}", flush=True)
+    while True:
+        poll_once()
+        time.sleep(POLL)
+
+if __name__ == "__main__":
+    if "--health" in sys.argv:
+        health(); sys.exit(0)
+    main()
+===== END OF app/main.py =====
+
+===== START OF app/capture.py =====
+import os, subprocess, argparse, shutil, time
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+def sh(cmd): subprocess.run(cmd, check=True)
+
+def env_i(name, default):
+    try:    return int(os.getenv(name, str(default)))
+    except: return default
+
+def env_f(name, default):
+    try:    return float(os.getenv(name, str(default)))
+    except: return default
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--url", required=True)
+    ap.add_argument("--out", required=True)  # MP4 path
+    args = ap.parse_args()
+
+    # Viewport / timeouts
+    W = env_i("SCROLL_VIEWPORT_W", 1280)
+    H = env_i("SCROLL_VIEWPORT_H", 720)
+    LOAD_TIMEOUT_MS = env_i("PAGE_LOAD_TIMEOUT_MS", 30000)
+
+    # Tuning (env overrides)
+    cfg = {
+        # down timing window still respected (how long we spend going down)
+        "DOWN_SEC":            env_i("SCROLL_DOWN_SEC", 22),
+
+        # momentum strength and up multiplier
+        "MOMENTUM_PCT":        env_f("SCROLL_MOMENTUM_PCT", 82.5),  # 0–100, we use 82.5%
+        "UP_SPEED_MULT":       env_f("SCROLL_UP_SPEED_MULT", 3.0),  # up = 3.0x down avg
+
+        # legacy params kept for speed estimation
+        "BURST_MS":            env_i("SCROLL_BURST_MS", 1200),
+        "CHUNK_MIN_VH":        env_i("SCROLL_CHUNK_MIN_VH", 60),
+        "CHUNK_MAX_VH":        env_i("SCROLL_CHUNK_MAX_VH", 110),
+
+        # holds (ms)
+        "INITIAL_HOLD_MS":     env_i("SCROLL_INITIAL_HOLD_MS", 800),
+        "BOTTOM_HOLD_MS":      env_i("SCROLL_BOTTOM_HOLD_MS", 1000),
+        "FINAL_HOLD_MS":       env_i("SCROLL_FINAL_HOLD_MS", 400),
+    }
+
+    out_mp4 = Path(args.out)
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    tmp_webm = Path("/data/tmp_capture.webm")
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(
+            headless=True,
+            args=[
+                "--autoplay-policy=no-user-gesture-required",
+                "--disable-blink-features=AutomationControlled",
+            ],
+        )
+        context = browser.new_context(
+            viewport={"width": W, "height": H},
+            record_video_dir=str(tmp_webm.parent),
+            record_video_size={"width": W, "height": H},
+            user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome Safari",
+        )
+        page = context.new_page()
+        t_rec = time.perf_counter()  # recording starts when page is created
+
+        # --- revised page load strategy ---
+        page.set_default_timeout(LOAD_TIMEOUT_MS)
+        page.set_default_navigation_timeout(LOAD_TIMEOUT_MS)
+
+        # Don't wait for full network idle (many sites never fully idle)
+        page.goto(args.url, timeout=LOAD_TIMEOUT_MS, wait_until="domcontentloaded")
+
+        # Best-effort quiet period (up to 15s) but don't fail if it doesn't happen
+        try:
+            page.wait_for_load_state("networkidle", timeout=min(LOAD_TIMEOUT_MS, 15000))
+        except Exception:
+            print("WARN: networkidle wait timed out; continuing anyway", flush=True)
+
+        # Small settle for late paints
+        page.wait_for_timeout(1500)
+        t_ready = time.perf_counter()
+
+        if cfg["INITIAL_HOLD_MS"] > 0:
+            page.wait_for_timeout(cfg["INITIAL_HOLD_MS"])
+
+        # Momentum both ways: continuous fast→slow pulses with no hard stops.
+        page.evaluate("""
+async (cfg) => {
+  const clamp = (n,min,max)=>Math.min(Math.max(n,min),max);
+  const sleep = ms => new Promise(r=>setTimeout(r, ms));
+  const ease  = t => (t<0.5) ? 4*t*t*t : 1 - Math.pow(-2*t+2,3)/2;
+
+  const {
+    DOWN_SEC, MOMENTUM_PCT, UP_SPEED_MULT,
+    BURST_MS, CHUNK_MIN_VH, CHUNK_MAX_VH,
+    INITIAL_HOLD_MS, BOTTOM_HOLD_MS, FINAL_HOLD_MS
+  } = cfg;
+
+  const vh    = window.innerHeight;
+  const doc   = document.documentElement;
+  const total = Math.max(0, doc.scrollHeight - vh);
+
+  // Estimate baseline down average speed from old down settings
+  const chunkAvgVh = (CHUNK_MIN_VH + CHUNK_MAX_VH) / 2 / 100;      // e.g. ~0.85 * vh
+  const downAvgPxPerSec = (chunkAvgVh * vh) / (BURST_MS / 1000) * 0.9; // easing fudge
+  const momentumScale = Math.max(0.1, (MOMENTUM_PCT || 82.5) / 100);
+
+  // ===== DESCENT (momentum) =====
+  const targetDown = downAvgPxPerSec * momentumScale;     // apply 82.5%
+  const cycleDown  = Math.max(35, BURST_MS);              // ms per pulse (down)
+  let last = performance.now();
+  const endDown = last + DOWN_SEC * 1000;
+
+  while (performance.now() < endDown && window.scrollY < total - 2) {
+    const now = performance.now();
+    const dt  = now - last; last = now;
+
+    const phase = (now % cycleDown) / cycleDown;           // 0..1 each pulse
+    const s = 0.35 + 0.65 * (1 - Math.pow(phase, 0.85));   // fast→slow curve
+
+    const dy = Math.max(1, Math.round((targetDown * s) * (dt / 1000)));
+    window.scrollTo(0, Math.min(total, window.scrollY + dy));
+
+    await new Promise(r => requestAnimationFrame(r));
+  }
+  window.scrollTo(0, Math.min(total, window.scrollY));
+
+  // Bottom hold
+  if (window.scrollY >= total - 2 && (BOTTOM_HOLD_MS||0) > 0) {
+    await sleep(BOTTOM_HOLD_MS);
+  }
+
+  // ===== ASCENT (momentum, faster) =====
+  const targetUp   = downAvgPxPerSec * Math.max(0.1, (UP_SPEED_MULT || 3.0)) * momentumScale;
+  const cycleUp    = Math.max(30, Math.round(BURST_MS / Math.max(0.5, (UP_SPEED_MULT || 3.0)))); // tighter pulses
+  last = performance.now();
+
+  while (window.scrollY > 2) {
+    const now = performance.now();
+    const dt  = now - last; last = now;
+
+    const phase = (now % cycleUp) / cycleUp;
+    const s = 0.35 + 0.65 * (1 - Math.pow(phase, 0.85));
+
+    const dy = Math.max(1, Math.round((targetUp * s) * (dt / 1000)));
+    window.scrollTo(0, Math.max(0, window.scrollY - dy));
+
+    await new Promise(r => requestAnimationFrame(r));
+  }
+  window.scrollTo(0, 0);
+
+  // Final hold at top
+  if ((FINAL_HOLD_MS||0) > 0) await sleep(FINAL_HOLD_MS);
+}
+""", cfg)
+
+        # finalize and persist the recorded video
+        video = page.video
+        page.close()
+        try:
+            video.save_as(str(tmp_webm))
+        except Exception:
+            tmp = video.path()
+            shutil.copy(tmp, tmp_webm)
+        context.close()
+        browser.close()
+
+    # Transcode to MP4 for overlay pipeline (video-only), trim head so first frame is after ready
+    if out_mp4.exists():
+        out_mp4.unlink()
+
+    trim_pad_ms = int(os.getenv("CAPTURE_TRIM_PAD_MS", "0"))  # optional fudge ms after ready
+    trim_sec = max(0.0, (t_ready - t_rec) + (trim_pad_ms / 1000.0))
+
+    cmd = ["ffmpeg","-y"]
+    if trim_sec > 0.01:
+        cmd += ["-ss", f"{trim_sec:.3f}"]
+    cmd += [
+        "-i", str(tmp_webm),
+        "-r","30",
+        "-map","0:v:0",
+        "-c:v","libx264","-preset","veryfast","-crf","20","-pix_fmt","yuv420p",
+        "-an",
+        "-movflags","+faststart",
+        str(out_mp4)
+    ]
+    sh(cmd)
+
+    try:
+        tmp_webm.unlink()
+    except Exception:
+        pass
+
+if __name__ == "__main__":
+    main()
+===== END OF app/capture.py =====
+
+===== START OF app/overlay.py =====
+# overlay.py — QT-safe sharp: lanczos + unsharp + CRF 14 (yuv420p)
+import os, subprocess, argparse
+from pathlib import Path
+
+def run(cmd): subprocess.run(cmd, check=True)
+def out(cmd): return subprocess.check_output(cmd, text=True).strip()
+
+def env_i(name, default):
+    try: return int(os.getenv(name, str(default)))
+    except: return default
+
+def probe_h(path):
+    return int(out([
+        "ffprobe","-v","error","-select_streams","v:0",
+        " -show_entries","stream=height","-of","csv=p=0", path
+    ]).split()[-1])
+
+def first_keyframe_sec(path):
+    try:
+        s = out([
+            "ffprobe","-v","error","-select_streams","v:0",
+            "-skip_frame","nokey",
+            "-show_entries","frame=pkt_pts_time",
+            "-of","csv=p=0",
+            "-read_intervals","%+#5",
+            path
+        ]).splitlines()[0].strip()
+        return max(0.0, float(s))
+    except Exception:
+        return 0.0
+
+def round_even(n):
+    n = int(n); return n - (n % 2)
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bg", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--pos", choices=["tr","tl","br","bl"], default="bl")
+    args = ap.parse_args()
+
+    head = os.getenv("TALKING_HEAD_PATH", "/data/talking_head.mp4")
+    if not Path(head).exists():
+        raise SystemExit(f"TALKING_HEAD_PATH missing: {head}")
+
+    margin    = env_i("OVERLAY_MARGIN", 24)
+    scale_pct = float(os.getenv("OVERLAY_SCALE_H_PCT", "0.33"))
+
+    # dimensions
+    # NOTE: safer probe to avoid odd parser issues from some ffprobe builds
+    bg_h = int(out([
+        "ffprobe","-v","error","-select_streams","v:0",
+        "-show_entries","stream=height","-of","csv=p=0", args.bg
+    ]).strip())
+    head_h = max(2, round_even(int(bg_h * scale_pct)))
+
+    # corner coords
+    if args.pos == "bl":
+        x, y = f"{margin}", f"main_h - h - {margin}"
+    elif args.pos == "br":
+        x, y = f"main_w - w - {margin}", f"main_h - h - {margin}"
+    elif args.pos == "tl":
+        x, y = f"{margin}", f"{margin}"
+    else:
+        x, y = f"main_w - w - {margin}", f"{margin}"
+
+    # If head’s first keyframe is late, clone first decodable frame to t=0
+    pad_sec = first_keyframe_sec(head)
+    pad_expr = f",tpad=start_mode=clone:start_duration={pad_sec:.3f}" if pad_sec > 0.0005 else ""
+
+    # scaling & sharpen: pure yuv420p pipeline for maximal QT compatibility
+    sws = "lanczos+accurate_rnd+full_chroma_int"
+    unsharp = "unsharp=5:5:0.9:5:5:0.0"
+
+    fc = (
+        f"[0:v]setpts=PTS-STARTPTS[bg];"
+        f"[1:v]setpts=PTS-STARTPTS{pad_expr},scale=-2:{head_h}:flags={sws},{unsharp}[head];"
+        f"[bg][head]overlay=x={x}:y={y}:format=auto[v]"
+    )
+
+    cmd = [
+        "ffmpeg","-y",
+        "-thread_queue_size","1024","-i", args.bg,
+        "-thread_queue_size","1024","-i", head,
+        "-filter_complex", fc,
+        "-map","[v]",
+        "-map","1:a?",
+        "-af","asetpts=PTS-STARTPTS",
+        "-c:v","libx264","-preset","slow","-crf","14","-pix_fmt","yuv420p",
+        "-c:a","aac","-b:a","192k",
+        "-shortest",
+        "-movflags","+faststart",
+        args.out
+    ]
+    run(cmd)
+
+if __name__ == "__main__":
+    main()
+===== END OF app/overlay.py =====
+
+===== START OF app/run_with_overlay.sh =====
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# Usage: app/run_with_overlay.sh "https://example.com" "slug-optional"
+URL="${1:?URL required}"
+SLUG="${2:-$(echo "$URL" | sed 's~https\?://~~; s~/~_-_~g; s/[^A-Za-z0-9._-]/-/g')}"
+
+HEAD="${TALKING_HEAD_PATH:-/data/talking_head.mp4}"
+POS="${OVERLAY_POS:-bl}"
+
+CAP_DIR="/data/captures"
+FIN_DIR="/data/finals"
+TMP_BG="${CAP_DIR}/${SLUG}.mp4"
+OUT="${FIN_DIR}/${SLUG}_final.mp4"
+
+mkdir -p "$CAP_DIR" "$FIN_DIR"
+
+echo "[1/4] Preload head: $HEAD"
+test -s "$HEAD" || { echo "ERROR: head file missing/empty: $HEAD"; exit 1; }
+
+# Probe confirms stream is readable
+ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,avg_frame_rate \
+  -of default=nokey=1:noprint_wrappers=1 "$HEAD" >/dev/null
+
+# Decode a fraction of a second to warm cache and ensure clean decode (real preload)
+ffmpeg -v error -nostdin -y -i "$HEAD" -map 0:v:0 -t 0.25 -f null - >/dev/null
+
+# Hard check: at least 1 video frame is readable near t≈0
+FRAMES="$(ffprobe -v error -read_intervals 0%+0.05 -count_frames -select_streams v:0 \
+  -show_entries stream=nb_read_frames -of default=nk=1:nw=1 "$HEAD" || echo 0)"
+if [ "${FRAMES:-0}" -lt 1 ]; then
+  echo "ERROR: could not read first frame(s) from head at t≈0"; exit 2
+fi
+
+echo "[2/4] Capture site -> $TMP_BG"
+python3 -m capture --url "$URL" --out "$TMP_BG"
+
+echo "[3/4] Overlay -> $OUT  (pos=$POS)"
+python3 -m overlay --bg "$TMP_BG" --out "$OUT" --pos "$POS"
+
+echo "[4/4] Done: $OUT"
+
+# ---------------- GIF (first 5s loop) ----------------
+GIF_W="${GIF_WIDTH:-480}"
+GIF_MAX_BYTES="${GIF_MAX_BYTES:-2500000}"
+PALETTE="/data/tmp_palette.png"
+TMP_GIF="/data/tmp_preview.gif"
+
+rm -f "$PALETTE" "$TMP_GIF"
+
+try_gif () {
+  local fps="$1"
+  # Palette from first 5 seconds only
+  ffmpeg -v error -y -ss 0 -t 5 -i "$OUT" \
+    -vf "fps=${fps},scale=${GIF_W}:-1:flags=lanczos,palettegen=stats_mode=full" \
+    "$PALETTE"
+
+  # Apply palette to first 5 seconds only
+  ffmpeg -v error -y -ss 0 -t 5 -i "$OUT" -i "$PALETTE" \
+    -lavfi "fps=${fps},scale=${GIF_W}:-1:flags=lanczos [x]; [x][1:v] paletteuse=new=1" \
+    -loop 0 "$TMP_GIF"
+}
+
+make_gif_under_cap () {
+  # Try descending FPS; if still too large, gently step down width
+  local fps_opts=("12" "10" "8" "6" "5" "4")
+  local width="$GIF_W"
+  local attempt
+
+  for attempt in {1..4}; do
+    for f in "${fps_opts[@]}"; do
+      try_gif "$f" || continue
+      local sz
+      sz="$(stat -c%s "$TMP_GIF" 2>/dev/null || echo 999999999)"
+      if [ "$sz" -le "$GIF_MAX_BYTES" ]; then
+        echo "GIF OK at ${f} fps, width=${width}, size=${sz} bytes"
+        return 0
+      fi
+    done
+    # reduce width ~12% and try again
+    width=$(( width * 88 / 100 ))
+    if [ "$width" -lt 240 ]; then break; fi
+    GIF_W="$width"
+  done
+  return 1
+}
+
+GIF_PATH="${FIN_DIR}/${SLUG}.gif"
+if make_gif_under_cap; then
+  mv -f "$TMP_GIF" "$GIF_PATH"
+else
+  echo "WARN: could not fit GIF under ${GIF_MAX_BYTES} bytes; skipping GIF."
+  GIF_PATH=""
+fi
+rm -f "$PALETTE" "$TMP_GIF"
+
+# ---------------- Upload to S3 (presigned URLs, 30 days) ----------------
+# Requires: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION, AWS_S3_BUCKET
+export OUT_ENV="$OUT"
+export GIF_ENV="${GIF_PATH:-}"
+export SLUG_ENV="$SLUG"
+
+python3 - <<'PY'
+import os, sys, boto3, mimetypes
+
+bucket = os.environ.get('AWS_S3_BUCKET')
+region = os.environ.get('AWS_REGION', 'us-east-1')
+out    = os.environ['OUT_ENV']
+gif    = os.environ.get('GIF_ENV') or ''
+slug   = os.environ['SLUG_ENV']
+
+if not bucket:
+    print("ERROR: AWS_S3_BUCKET not set", file=sys.stderr); sys.exit(3)
+
+s3 = boto3.client('s3', region_name=region)
+
+def up_and_sign(path, key):
+    ct = mimetypes.guess_type(path)[0] or ('video/mp4' if path.endswith('.mp4') else 'image/gif')
+    s3.upload_file(path, bucket, key, ExtraArgs={'ContentType': ct})
+    # 30 days = 2,592,000 seconds
+    return s3.generate_presigned_url(
+        ClientMethod='get_object',
+        Params={'Bucket': bucket, 'Key': key},
+        ExpiresIn=2592000
+    )
+
+# Upload MP4
+mp4_key = f"videos/{slug}_final.mp4"
+mp4_url = up_and_sign(out, mp4_key)
+print("VIDEO_URL:", mp4_url)
+
+# Upload GIF if present
+if gif and os.path.exists(gif):
+    gif_key = f"gifs/{slug}.gif"
+    gif_url = up_and_sign(gif, gif_key)
+    print("GIF_URL:", gif_url)
+PY
+===== END OF app/run_with_overlay.sh =====
+
+===== START OF structure.txt =====
+===== END OF structure.txt =====

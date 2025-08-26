@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+URL="${1:?usage: run_with_overlay.sh <url> [slug] [pos]}"
+SLUG="${2:-$(echo "$URL" | sed -E 's#https?://##;s#[^a-zA-Z0-9]+#-#g;s#-+$##' | tr A-Z a-z)}"
+POS="${3:-bl}"  # bl|br|tl|tr
+
+CAPTURE="/data/captures/${SLUG}.mp4"
+FINAL="/data/finals/${SLUG}_final.mp4"
+
+mkdir -p /data/captures /data/finals
+
+# 1) Capture site video (adjust flags if your main expects different)
+python -m capture --url "$URL" --out "$CAPTURE"
+
+# 2) Overlay talking head (bottom-left by default)
+python -m overlay --bg "$CAPTURE" --out "$FINAL" --pos "$POS"
+
+echo "$FINAL"

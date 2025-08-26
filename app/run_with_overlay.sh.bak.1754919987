@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# Usage: app/run_with_overlay.sh "https://example.com" "slug-optional"
+URL="${1:?URL required}"
+SLUG="${2:-$(echo "$URL" | sed 's~https\?://~~; s~/~_-_~g; s/[^A-Za-z0-9._-]/-/g')}"
+
+HEAD="${TALKING_HEAD_PATH:-/data/talking_head.mp4}"
+POS="${OVERLAY_POS:-bl}"
+
+CAP_DIR="/data/captures"
+FIN_DIR="/data/finals"
+TMP_BG="${CAP_DIR}/${SLUG}.mp4"
+OUT="${FIN_DIR}/${SLUG}_final.mp4"
+
+mkdir -p "$CAP_DIR" "$FIN_DIR"
+
+echo "[1/4] Preload head: $HEAD"
+test -s "$HEAD" || { echo "ERROR: head file missing/empty: $HEAD"; exit 1; }
+
+# Probe confirms stream is readable
+ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,avg_frame_rate \
+  -of default=nokey=1:noprint_wrappers=1 "$HEAD" >/dev/null
+
+# Decode a fraction of a second to warm cache and ensure clean decode (real preload)
+ffmpeg -v error -nostdin -y -i "$HEAD" -map 0:v:0 -t 0.25 -f null - >/dev/null
+
+# Hard check: at least 1 video frame is readable near t=0
+FRAMES="$(ffprobe -v error -read_intervals 0%+0.05 -count_frames -select_streams v:0 \
+  -show_entries stream=nb_read_frames -of default=nk=1:nw=1 "$HEAD" || echo 0)"
+if [ "${FRAMES:-0}" -lt 1 ]; then
+  echo "ERROR: could not read first frame(s) from head at t≈0"; exit 2
+fi
+
+echo "[2/4] Capture site -> $TMP_BG"
+python3 -m capture --url "$URL" --out "$TMP_BG"
+
+echo "[3/4] Overlay -> $OUT  (pos=$POS)"
+python3 -m overlay --bg "$TMP_BG" --out "$OUT" --pos "$POS"
+
+echo "[4/4] Done: $OUT"
+
+# --- Upload to S3 and print URLs for main.py ---
+# Requires: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_REGION, AWS_S3_BUCKET
+export OUT_ENV="$OUT"
+export SLUG_ENV="$SLUG"
+
+python3 - <<'PY'
+import os, sys, boto3, mimetypes
+b = os.environ.get('AWS_S3_BUCKET')
+r = os.environ.get('AWS_REGION', 'us-east-1')
+out = os.environ['OUT_ENV']
+slug = os.environ['SLUG_ENV']
+if not b:
+    print("ERROR: AWS_S3_BUCKET not set", file=sys.stderr); sys.exit(3)
+
+key = f"videos/{slug}_final.mp4"
+s3 = boto3.client('s3', region_name=r)
+ct = mimetypes.guess_type(out)[0] or 'video/mp4'
+extra = {'ContentType': ct, 'ACL': 'public-read'}
+s3.upload_file(out, b, key, ExtraArgs=extra)
+
+# Standard public URL form
+url = f"https://{b}.s3.{r}.amazonaws.com/{key}"
+print("VIDEO_URL:", url)
+PY

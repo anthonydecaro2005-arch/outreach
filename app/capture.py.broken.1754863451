@@ -1,0 +1,174 @@
+cat > app/capture.py << 'PY'
+import os, subprocess, argparse, shutil
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+def sh(cmd): subprocess.run(cmd, check=True)
+
+def env_i(name, default):
+    try:    return int(os.getenv(name, str(default)))
+    except: return default
+
+def env_f(name, default):
+    try:    return float(os.getenv(name, str(default)))
+    except: return default
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--url", required=True)
+    ap.add_argument("--out", required=True)  # MP4 path
+    args = ap.parse_args()
+
+    # Viewport / timeouts
+    W = env_i("SCROLL_VIEWPORT_W", 1280)
+    H = env_i("SCROLL_VIEWPORT_H", 720)
+    LOAD_TIMEOUT_MS = env_i("PAGE_LOAD_TIMEOUT_MS", 30000)
+
+    # Speeds are TIME-LOCKED: down takes EXACTLY DOWN_SEC, up takes DOWN_SEC/UP_MULT
+    DOWN_SEC   = env_i("SCROLL_DOWN_SEC", 12)         # <-- set your down duration here
+    UP_MULT    = env_f("SCROLL_UP_SPEED_MULT", 2.5)   # up is 2.5x faster than down
+    DEPTH      = env_f("SCROLL_MOMENTUM_DEPTH", 0.20) # 0..1 (lower = smoother)
+    CYCLE_MS   = env_i("SCROLL_MOMENTUM_CYCLE_MS", 260)
+    INIT_HOLD  = env_i("SCROLL_INITIAL_HOLD_MS", 800)
+    BOTTOM_HLD = env_i("SCROLL_BOTTOM_HOLD_MS", 1000)
+    FINAL_HOLD = env_i("SCROLL_FINAL_HOLD_MS", 400)
+
+    out_mp4 = Path(args.out)
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    tmp_webm = Path("/data/tmp_capture.webm")
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(
+            headless=True,
+            args=[
+                "--autoplay-policy=no-user-gesture-required",
+                "--disable-blink-features=AutomationControlled",
+            ],
+        )
+        context = browser.new_context(
+            viewport={"width": W, "height": H},
+            record_video_dir=str(tmp_webm.parent),
+            record_video_size={"width": W, "height": H},
+            user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/118.0 Safari/537.36",
+        )
+        page = context.new_page()
+        page.goto(args.url, timeout=LOAD_TIMEOUT_MS, wait_until="networkidle")
+        if INIT_HOLD > 0:
+            page.wait_for_timeout(INIT_HOLD)
+
+        page.evaluate("""
+async (cfg) => {
+  const sleep = ms => new Promise(r=>setTimeout(r, ms));
+  const clamp = (n,a,b)=>Math.min(Math.max(n,a),b);
+
+  const { DOWN_SEC, UP_MULT, DEPTH, CYCLE_MS, BOTTOM_HLD, FINAL_HOLD } = cfg;
+
+  const vh  = window.innerHeight;
+  const doc = document.documentElement;
+  const total = Math.max(0, doc.scrollHeight - vh);
+
+  // momentum pulse with average = 1.0 (so speed stays time-locked)
+  function pulse(phase, k){
+    const kk = Math.max(0, Math.min(0.95, k||0));
+    const raw = 1 - kk * (1 - Math.cos(2*Math.PI*phase)) / 2;
+    const avg = 1 - kk/2;
+    return raw / avg;
+  }
+
+  const MAX_STEP = Math.max(8, Math.round(vh * 0.35));
+  const MIN_STEP = 1;
+
+  // ===== DESCENT (exact DOWN_SEC) =====
+  let last = performance.now();
+  const downSec = Math.max(2, DOWN_SEC || 12);
+  const endDown = last + downSec*1000;
+  const cycleDown = Math.max(40, CYCLE_MS || 260);
+
+  while (true) {
+    const now = performance.now();
+    const dt  = now - last; last = now;
+
+    const remainingT = Math.max(1, endDown - now);                      // ms left
+    const remainingY = Math.max(0, (doc.scrollHeight - vh) - window.scrollY); // px left
+
+    const basePerSec = remainingY / (remainingT/1000);                   // px/s to finish exactly on time
+    const phase = (now % cycleDown) / cycleDown;
+    const f = pulse(phase, DEPTH);
+
+    let dy = basePerSec * f * (dt/1000);
+    dy = clamp(Math.round(dy), MIN_STEP, MAX_STEP);
+
+    window.scrollTo(0, Math.min(doc.scrollHeight - vh, window.scrollY + dy));
+    await new Promise(r => requestAnimationFrame(r));
+
+    if (now >= endDown || window.scrollY >= (doc.scrollHeight - vh - 2)) break;
+  }
+  window.scrollTo(0, doc.scrollHeight - vh);
+  if (BOTTOM_HLD > 0) await sleep(BOTTOM_HLD);
+
+  // ===== ASCENT (exact downSec/UP_MULT) =====
+  last = performance.now();
+  const upMult = Math.max(0.1, UP_MULT || 2.5);
+  const upSec  = Math.max(0.2, downSec / upMult);
+  const endUp  = last + upSec*1000;
+  const cycleUp = Math.max(25, Math.round((CYCLE_MS || 260)/upMult));
+
+  while (true) {
+    const now = performance.now();
+    const dt  = now - last; last = now;
+
+    const remainingT = Math.max(1, endUp - now);
+    const remainingY = Math.max(0, window.scrollY);
+
+    const basePerSec = remainingY / (remainingT/1000);
+    const phase = (now % cycleUp) / cycleUp;
+    const f = pulse(phase, DEPTH);
+
+    let dy = basePerSec * f * (dt/1000);
+    dy = clamp(Math.round(dy), MIN_STEP, MAX_STEP);
+
+    window.scrollTo(0, Math.max(0, window.scrollY - dy));
+    await new Promise(r => requestAnimationFrame(r));
+
+    if (now >= endUp || window.scrollY <= 2) break;
+  }
+  window.scrollTo(0, 0);
+  if (FINAL_HOLD > 0) await sleep(FINAL_HOLD);
+}
+""", {
+    "DOWN_SEC":   DOWN_SEC,
+    "UP_MULT":    UP_MULT,
+    "DEPTH":      DEPTH,
+    "CYCLE_MS":   CYCLE_MS,
+    "BOTTOM_HLD": BOTTOM_HLD,
+    "FINAL_HOLD": FINAL_HOLD
+})
+
+        # save recorded video
+        video = page.video
+        page.close()
+        try:
+            video.save_as(str(tmp_webm))
+        except Exception:
+            tmp = video.path()
+            shutil.copy(tmp, tmp_webm)
+        context.close()
+        browser.close()
+
+    # Transcode to MP4 (video-only capture)
+    if out_mp4.exists():
+        out_mp4.unlink()
+    sh([
+        "ffmpeg","-y","-i", str(tmp_webm),
+        "-r","30","-map","0:v:0",
+        "-c:v","libx264","-preset","veryfast","-crf","20","-pix_fmt","yuv420p",
+        "-an","-movflags","+faststart", str(out_mp4)
+    ])
+    try:
+        tmp_webm.unlink()
+    except Exception:
+        pass
+
+if __name__ == "__main__":
+    main()
+PY

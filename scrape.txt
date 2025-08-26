@@ -1,0 +1,593 @@
+# scraper/scrape.py — hybrid-ready header + helpers + setup (CHUNK 1)
+# - Clean imports
+# - URL/Domain helpers
+# - DB schema ensure (idempotent, ALTER-safe)
+# - Insert helper
+# - Website-from-card (prefer list card over right panel)
+# - Consent dismiss helper
+# - HYBRID state: cards_seen + counters + rows_inserted
+# - run_scrape() signature + navigation/bootstrap up to (but not including) the main loop
+
+import argparse
+import os
+import re
+import json
+import hashlib
+import time
+from datetime import datetime, timezone
+from urllib.parse import urlparse, urlunparse
+from contextlib import closing
+
+from utils.db import get_db_conn
+from utils.slack import report_critical_error_to_slack
+
+# ----------------- time/url helpers -----------------
+
+def now_utc_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+def normalize_url(url: str | None) -> str | None:
+    if not url:
+        return None
+    try:
+        u = url if url.startswith(("http://", "https://")) else ("https://" + url)
+        p = urlparse(u)
+        p2 = p._replace(query="", fragment="")
+        return urlunparse(p2)
+    except Exception:
+        return None
+
+def extract_domain(url: str | None) -> str | None:
+    if not url:
+        return None
+    try:
+        u = url if url.startswith(("http://", "https://")) else ("https://" + url)
+        host = urlparse(u).netloc.lower()
+        host = re.sub(r"^www\.", "", host)
+        return host.split(":")[0]
+    except Exception:
+        return None
+
+def sha1_hex(s: str) -> str:
+    return hashlib.sha1(s.encode("utf-8")).hexdigest()
+
+# ----------------- DB schema + insert -----------------
+
+def ensure_schema(conn) -> None:
+    """Ensure 'leads' table exists and has all columns used by the scraper."""
+    with conn.cursor() as cur:
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS leads (
+            id BIGSERIAL PRIMARY KEY
+        );
+        """)
+        # Columns (ALTER-safe)
+        cur.execute("ALTER TABLE leads ADD COLUMN IF NOT EXISTS place_id TEXT;")
+        cur.execute("ALTER TABLE leads ADD COLUMN IF NOT EXISTS company_name TEXT;")
+        cur.execute("ALTER TABLE leads ADD COLUMN IF NOT EXISTS full_address TEXT;")
+        cur.execute("ALTER TABLE leads ADD COLUMN IF NOT EXISTS lat DOUBLE PRECISION;")
+        cur.execute("ALTER TABLE leads ADD COLUMN IF NOT EXISTS lng DOUBLE PRECISION;")
+        cur.execute("ALTER TABLE leads ADD COLUMN IF NOT EXISTS city TEXT;")
+        cur.execute("ALTER TABLE leads ADD COLUMN IF NOT EXISTS state TEXT;")
+        cur.execute("ALTER TABLE leads ADD COLUMN IF NOT EXISTS review_count INT;")
+        cur.execute("ALTER TABLE leads ADD COLUMN IF NOT EXISTS rating DOUBLE PRECISION;")
+        cur.execute("ALTER TABLE leads ADD COLUMN IF NOT EXISTS website_url TEXT;")
+        cur.execute("ALTER TABLE leads ADD COLUMN IF NOT EXISTS phone_number TEXT;")
+        cur.execute("ALTER TABLE leads ADD COLUMN IF NOT EXISTS source TEXT;")
+        cur.execute("ALTER TABLE leads ADD COLUMN IF NOT EXISTS scraped_at TIMESTAMPTZ;")
+        cur.execute("ALTER TABLE leads ADD COLUMN IF NOT EXISTS batch_id TEXT;")
+        cur.execute("ALTER TABLE leads ADD COLUMN IF NOT EXISTS domain_key TEXT;")
+        cur.execute("ALTER TABLE leads ADD COLUMN IF NOT EXISTS status TEXT;")
+        cur.execute("ALTER TABLE leads ADD COLUMN IF NOT EXISTS status_reason TEXT;")
+        # Indexes
+        cur.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_leads_domain_key
+        ON leads(domain_key) WHERE domain_key IS NOT NULL;
+        """)
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_leads_status ON leads(status);")
+    conn.commit()
+
+def insert_scraped(conn, row: dict, dry_run: bool = False) -> None:
+    if dry_run:
+        print("[DRY] INSERT:", json.dumps(row, ensure_ascii=False))
+        return
+    with conn.cursor() as cur:
+        # de-dupe by domain_key if present
+        if row.get("domain_key"):
+            cur.execute("SELECT 1 FROM leads WHERE domain_key=%s", (row["domain_key"],))
+            if cur.fetchone():
+                return
+        cols = [
+            "place_id","company_name","full_address","lat","lng","city","state",
+            "review_count","rating","website_url","phone_number","source",
+            "scraped_at","batch_id","domain_key","status","status_reason"
+        ]
+        vals = [row.get(k) for k in cols]
+        cur.execute(
+            f"INSERT INTO leads ({','.join(cols)}) VALUES ({','.join(['%s']*len(cols))})",
+            vals
+        )
+    conn.commit()
+
+# ----------------- website-from-card helpers -----------------
+
+# Filter obvious junk/social/aggregator domains
+BAD_DOMAIN_SNIPPETS = (
+    "google.", "maps.google", "goo.gl", "g.page", "googleusercontent",
+    "facebook.com", "fb.com", "instagram.com", "x.com", "twitter.com",
+    "linkedin.com", "youtube.com", "youtu.be", "tiktok.com",
+    "yelp.com", "angieslist", "angi.com", "homeadvisor.com", "thumbtack.com",
+    "bbb.org", "nextdoor", "yellowpages", "superpages", "mapquest", "houzz",
+    "porch.com", "buildzoom", "apple.com", "itunes", "play.google",
+    "wikipedia.org", "tripadvisor", "foursquare", "bing.com", "yahoo.com"
+)
+
+def _is_bad_host(host: str | None) -> bool:
+    host = (host or "").lower()
+    return any(s in host for s in BAD_DOMAIN_SNIPPETS)
+
+def website_from_card(card) -> str | None:
+    """Prefer website directly on the result card (left list)."""
+    # Obvious "Website" button variants
+    for sel in [
+        "a:has-text('Website')",
+        "a[aria-label*='Website']",
+        "a[data-item-id='authority']",
+    ]:
+        try:
+            btn = card.locator(sel).first
+            if btn and btn.count() > 0:
+                href = btn.get_attribute("href")
+                url = normalize_url(href)
+                host = extract_domain(url)
+                if url and host and not _is_bad_host(host):
+                    return url
+        except Exception:
+            pass
+    # Fallback: any http(s) link in the card that isn't google/social/etc.
+    try:
+        hrefs = card.locator("a[href^='http']").evaluate_all("els => els.map(e => e.href)")
+        for h in (hrefs or []):
+            url = normalize_url(h)
+            host = extract_domain(url)
+            if url and host and not _is_bad_host(host):
+                return url
+    except Exception:
+        pass
+    return None
+
+# ----------------- consent helper -----------------
+
+def dismiss_consent(page):
+    """Try to dismiss Google consent/cookie banners. No-op if absent."""
+    # Try common buttons in top-level DOM
+    for sel in [
+        "button:has-text('Accept all')",
+        "button:has-text('Accept')",
+        "button:has-text('I agree')",
+        "button:has-text('Got it')",
+        "button:has-text('OK')",
+        "button[aria-label*='Accept']",
+        "div[role='dialog'] button:has-text('Accept')",
+    ]:
+        try:
+            page.click(sel, timeout=1200)
+            page.wait_for_timeout(250)
+            return
+        except Exception:
+            pass
+    # Try inside iframes
+    try:
+        for f in page.frames:
+            try:
+                f.click("button:has-text('Accept')", timeout=800)
+                page.wait_for_timeout(250)
+                return
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+# ----------------- HYBRID state (resume + counters) -----------------
+
+def ensure_state_schema(conn) -> None:
+    with conn.cursor() as cur:
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS scraper_state (
+            id BIGSERIAL PRIMARY KEY,
+            key TEXT UNIQUE
+        );
+        """)
+        cur.execute("ALTER TABLE scraper_state ADD COLUMN IF NOT EXISTS cards_seen INT DEFAULT 0;")
+        cur.execute("ALTER TABLE scraper_state ADD COLUMN IF NOT EXISTS rows_inserted INT DEFAULT 0;")
+        cur.execute("ALTER TABLE scraper_state ADD COLUMN IF NOT EXISTS skipped_low_reviews INT DEFAULT 0;")
+        cur.execute("ALTER TABLE scraper_state ADD COLUMN IF NOT EXISTS skipped_no_website INT DEFAULT 0;")
+        cur.execute("ALTER TABLE scraper_state ADD COLUMN IF NOT EXISTS skipped_other INT DEFAULT 0;")
+        cur.execute("ALTER TABLE scraper_state ADD COLUMN IF NOT EXISTS last_reason TEXT;")
+        cur.execute("ALTER TABLE scraper_state ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ;")
+    conn.commit()
+
+def state_key_for(query: str) -> str:
+    toks = (query or "").strip().split()
+    kind = toks[0] if toks else "q"
+    tail = "-".join(toks[1:]) if len(toks) > 1 else ""
+    return f"maps:{kind}:{tail or 'all'}"
+
+def get_state(conn, key: str) -> dict:
+    with conn.cursor() as cur:
+        cur.execute("""
+            SELECT key, cards_seen, rows_inserted, skipped_low_reviews,
+                   skipped_no_website, skipped_other, last_reason, updated_at
+            FROM scraper_state WHERE key=%s
+        """, (key,))
+        row = cur.fetchone()
+        if not row:
+            return {
+                "key": key,
+                "cards_seen": 0,
+                "rows_inserted": 0,
+                "skipped_low_reviews": 0,
+                "skipped_no_website": 0,
+                "skipped_other": 0,
+                "last_reason": None,
+            }
+        return {
+            "key": row.get("key"),
+            "cards_seen": int(row.get("cards_seen") or 0),
+            "rows_inserted": int(row.get("rows_inserted") or 0),
+            "skipped_low_reviews": int(row.get("skipped_low_reviews") or 0),
+            "skipped_no_website": int(row.get("skipped_no_website") or 0),
+            "skipped_other": int(row.get("skipped_other") or 0),
+            "last_reason": row.get("last_reason"),
+        }
+
+def save_progress(conn, s: dict) -> None:
+    with conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO scraper_state(key, cards_seen, rows_inserted,
+                                      skipped_low_reviews, skipped_no_website,
+                                      skipped_other, last_reason, updated_at)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,NOW())
+            ON CONFLICT (key) DO UPDATE SET
+                cards_seen=EXCLUDED.cards_seen,
+                rows_inserted=EXCLUDED.rows_inserted,
+                skipped_low_reviews=EXCLUDED.skipped_low_reviews,
+                skipped_no_website=EXCLUDED.skipped_no_website,
+                skipped_other=EXCLUDED.skipped_other,
+                last_reason=EXCLUDED.last_reason,
+                updated_at=EXCLUDED.updated_at
+        """, (
+            s["key"], int(s["cards_seen"]), int(s["rows_inserted"]),
+            int(s["skipped_low_reviews"]), int(s["skipped_no_website"]),
+            int(s["skipped_other"]), s.get("last_reason"),
+        ))
+    conn.commit()
+
+# ----------------- run_scrape (header + bootstrap only) -----------------
+
+def run_scrape(state: str, limit: int, dry_run: bool, resume: bool = False, debug: bool = False) -> None:
+    """Bootstrap browser + page, navigate, prep selectors. Main loop comes after this chunk."""
+    from playwright.sync_api import sync_playwright
+
+    query = f"plumber {state}"
+    search_url = f"https://www.google.com/maps/search/{query.replace(' ', '+')}"
+
+    with closing(get_db_conn()) as conn:
+        ensure_schema(conn)
+        ensure_state_schema(conn)
+
+        scraped = 0
+        batch_id = datetime.now().strftime("%Y-%m-%d")
+
+        with sync_playwright() as p:
+            launch_args = {"headless": True}
+            proxy = os.getenv("PROXY_URL", "").strip()
+            if proxy:
+                launch_args["proxy"] = {"server": proxy}
+
+            browser = p.chromium.launch(**launch_args)
+            try:
+                ctx = browser.new_context(
+                    viewport={"width": 1280, "height": 800},
+                    user_agent=(
+                        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                        "(KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36"
+                    )
+                )
+                page = ctx.new_page()
+                page.goto(search_url, timeout=90000, wait_until="domcontentloaded")
+
+                # wake lazy loaders
+                try:
+                    page.mouse.wheel(0, 1000)
+                    page.wait_for_timeout(250)
+                except Exception:
+                    pass
+
+                # consent if present
+                dismiss_consent(page)
+
+                # wait for either the left feed or at least one result card
+                have_feed = False
+                have_cards = False
+                try:
+                    page.wait_for_selector("div[role='feed']", timeout=20000)
+                    have_feed = True
+                except Exception:
+                    pass
+                if not have_feed:
+                    try:
+                        page.wait_for_selector("div.Nv2PK", timeout=20000)
+                        have_cards = True
+                    except Exception:
+                        pass
+
+                if not (have_feed or have_cards):
+                    try:
+                        page.screenshot(path="/app/maps_timeout.png", full_page=True)
+                    except Exception:
+                        pass
+                    raise RuntimeError("Maps UI not loaded: no feed and no cards found within 40s")
+
+                feed = page.locator("div[role='feed']") if have_feed else None
+
+                # Helper: reliably open a card and confirm panel switch
+                def open_card_details(card, expected_name: str) -> bool:
+                    try:
+                        card.scroll_into_view_if_needed()
+                    except Exception:
+                        pass
+                    try:
+                        link = card.locator("a.hfpxzc").first
+                        if link and link.count() > 0:
+                            link.click(timeout=3000)
+                        else:
+                            card.click(timeout=3000, force=True)
+                    except Exception:
+                        return False
+                    # Either aria-selected OR fuzzy title match
+                    try:
+                        card.wait_for(state="attached", timeout=5000)
+                        page.wait_for_function(
+                            """(el)=>el.getAttribute && el.getAttribute('aria-selected')==='true'""",
+                            arg=card, timeout=3000
+                        )
+                    except Exception:
+                        try:
+                            page.wait_for_function(
+                                """
+                                (expected) => {
+                                    const el = document.querySelector('h1.DUwDvf');
+                                    if (!el) return false;
+                                    const t = (el.textContent||'').trim().toLowerCase();
+                                    expected = (expected||'').trim().toLowerCase();
+                                    if (!t||!expected) return false;
+                                    return t.includes(expected) || expected.includes(t);
+                                }
+                                """,
+                                expected_name,
+                                timeout=5000
+                            )
+                        except Exception:
+                            return False
+                    page.wait_for_timeout(200)
+                    return True
+
+                # === END OF CHUNK 1 (paste stops here) ===
+                # ---------------- MAIN LOOP (continuation of CHUNK 1) ----------------
+
+                # establish hybrid state
+                key = state_key_for(query)
+                st = get_state(conn, key)  # dict with counters
+                base_cards_seen = st["cards_seen"]
+                base_rows_inserted = st["rows_inserted"]
+
+                target_skip = st["cards_seen"] if (st["cards_seen"] > 0 and resume and os.getenv("DISABLE_RESUME","0") != "1") else 0
+                skipped_so_far = 0
+                save_every = 25
+                processed_since_save = 0
+
+                print(f"[INFO] Starting scrape for {query} in {state}, limit={limit}, resume={resume}")
+
+                outer_scrolls = 0
+                while scraped < limit and outer_scrolls < 200:
+                    # load more cards
+                    try:
+                        if feed:
+                            feed.evaluate("(el) => el.scrollBy(0, 1400)")
+                        else:
+                            page.mouse.wheel(0, 1200)
+                    except Exception:
+                        pass
+                    page.wait_for_timeout(250)
+                    outer_scrolls += 1
+
+                    cards = page.locator("div.Nv2PK").all()
+                    if not cards:
+                        continue
+
+                    for card in cards:
+                        # count every card we touch
+                        st["cards_seen"] += 1
+                        processed_since_save += 1
+
+                        # resume skipping
+                        if target_skip and skipped_so_far < target_skip:
+                            skipped_so_far += 1
+                            if processed_since_save >= save_every:
+                                save_progress(conn, st)
+                                processed_since_save = 0
+                            continue
+
+                        if scraped >= limit:
+                            break
+
+                        # name
+                        try:
+                            name = card.locator("div.qBF1Pd").inner_text(timeout=1500)
+                        except Exception:
+                            st["skipped_other"] += 1
+                            if debug: print("[skip:card_name] unable to read name", flush=True)
+                            if processed_since_save >= save_every:
+                                save_progress(conn, st)
+                                processed_since_save = 0
+                            continue
+
+                        # reviews "(123)"
+                        rev_txt = ""
+                        try:
+                            rev_txt = card.locator("span.UY7F9").inner_text(timeout=800)
+                        except Exception:
+                            pass
+                        reviews = 0
+                        m = re.search(r"\(([\d,]+)\)", rev_txt)
+                        if m:
+                            reviews = int(m.group(1).replace(",", ""))
+                        if reviews < 20:
+                            st["skipped_low_reviews"] += 1
+                            if debug: print(f"[skip:low_reviews] {name} -> {reviews}", flush=True)
+                            if processed_since_save >= save_every:
+                                save_progress(conn, st)
+                                processed_since_save = 0
+                            continue
+
+                        # 1) per-card website first
+                        website = website_from_card(card)
+                        phone = None
+
+                        # 2) fallback to right panel
+                        if not website:
+                            if not open_card_details(card, name):
+                                st["skipped_other"] += 1
+                                if debug: print(f"[skip:panel_open] {name}", flush=True)
+                                if processed_since_save >= save_every:
+                                    save_progress(conn, st)
+                                    processed_since_save = 0
+                                continue
+
+                            try:
+                                website_btn = page.locator("a[data-item-id='authority']").first
+                                if website_btn and website_btn.count() > 0:
+                                    website = normalize_url(website_btn.get_attribute("href") or None)
+                            except Exception:
+                                pass
+
+                            if not website:
+                                try:
+                                    panel = page.locator("div[role='main']")
+                                    hrefs = panel.locator("a[href^='http']").evaluate_all("els => els.map(e => e.href)")
+                                    for h in (hrefs or []):
+                                        url = normalize_url(h)
+                                        host = extract_domain(url)
+                                        if url and host and not _is_bad_host(host):
+                                            website = url
+                                            break
+                                except Exception:
+                                    pass
+
+                        # require website
+                        domain = extract_domain(website)
+                        domain_key = sha1_hex(domain) if domain else None
+                        if not domain_key:
+                            st["skipped_no_website"] += 1
+                            if debug: print(f"[skip:no_site] {name}", flush=True)
+                            if processed_since_save >= save_every:
+                                save_progress(conn, st)
+                                processed_since_save = 0
+                            continue
+
+                        # phone if panel open
+                        if open_card_details(card, name):
+                            try:
+                                phone_btn = page.locator("button[data-item-id='phone']").first
+                                if phone_btn and phone_btn.count() > 0:
+                                    aria = (phone_btn.get_attribute("aria-label") or "")
+                                    digits = re.sub(r"\D+", "", aria)
+                                    phone = digits or None
+                            except Exception:
+                                pass
+
+                        row = {
+                            "place_id": None,
+                            "company_name": name,
+                            "full_address": None,
+                            "lat": None,
+                            "lng": None,
+                            "city": None,
+                            "state": state,
+                            "review_count": reviews,
+                            "rating": None,
+                            "website_url": website,
+                            "phone_number": phone,
+                            "source": "maps:plumber",
+                            "scraped_at": now_utc_iso(),
+                            "batch_id": batch_id,
+                            "domain_key": domain_key,
+                            "status": "scraped",
+                            "status_reason": None,
+                        }
+
+                        insert_scraped(conn, row, dry_run=dry_run)
+                        scraped += 1
+                        st["rows_inserted"] += 1
+
+                        # periodic save
+                        if processed_since_save >= save_every:
+                            save_progress(conn, st)
+                            processed_since_save = 0
+
+                # final save + summary
+                save_progress(conn, st)
+                processed_delta = st["cards_seen"] - base_cards_seen
+                inserted_delta = st["rows_inserted"] - base_rows_inserted
+                skipped_delta = max(0, processed_delta - inserted_delta)
+                print(f"[DONE] scraped={scraped} "
+                      f"(processed+={processed_delta}, inserted+={inserted_delta}, skipped+={skipped_delta}, "
+                      f"counters={{low_reviews:{st['skipped_low_reviews']}, no_site:{st['skipped_no_website']}, other:{st['skipped_other']}}}, "
+                      f"resume_key={key})")
+
+            except Exception as e:
+                # close browser context first
+                try:
+                    ctx.close()
+                except Exception:
+                    pass
+                try:
+                    browser.close()
+                except Exception:
+                    pass
+                # Slack + rethrow
+                try:
+                    report_critical_error_to_slack("ScrapeFatal", str(e))
+                except Exception:
+                    pass
+                raise
+            finally:
+                # ensure browser closed if still open
+                try:
+                    ctx.close()
+                except Exception:
+                    pass
+                try:
+                    browser.close()
+                except Exception:
+                    pass
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--state", required=True, help="Two-letter state code (e.g., FL)")
+    ap.add_argument("--limit", type=int, default=10)
+    ap.add_argument("--resume", action="store_true", help="Resume from last saved cursor for this query")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--debug", action="store_true", help="Print skip reasons while scraping")
+    args = ap.parse_args()
+    run_scrape(
+        state=args.state,
+        limit=args.limit,
+        dry_run=args.dry_run,
+        resume=args.resume,
+        debug=args.debug
+    )
+
+if __name__ == "__main__":
+    main()

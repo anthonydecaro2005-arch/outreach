@@ -1,0 +1,136 @@
+import os, sys, time, subprocess, re, json, base64, datetime
+import gspread
+
+POLL = int(os.getenv("POLL_INTERVAL_SEC", "45"))
+SHEET_ID = os.getenv("GOOGLE_SHEET_ID", "").strip()
+SA_B64 = os.getenv("GOOGLE_SA_JSON_BASE64", "").strip()
+MASTER_SHEET_NAME = "Master"
+
+def now_iso():
+    return datetime.datetime.utcnow().replace(microsecond=0).isoformat()+"Z"
+
+def get_ws():
+    if not SA_B64 or not SHEET_ID:
+        print("FATAL: Missing GOOGLE_SA_JSON_BASE64 or GOOGLE_SHEET_ID", flush=True)
+        time.sleep(POLL); sys.exit(1)
+    sa = json.loads(base64.b64decode(SA_B64))
+    gc = gspread.service_account_from_dict(sa)
+    sh = gc.open_by_key(SHEET_ID)
+    return sh.worksheet(MASTER_SHEET_NAME)
+
+def header_map(values):
+    hdr = [h.strip().lower() for h in values[0]]
+    idx = {name:i for i,name in enumerate(hdr)}
+    need = ["first_name","email","website_url","video_link","gif_link","status","error_reason","captured_mode","last_attempt_at","attempts","batch_id"]
+    for n in need:
+        if n not in idx:
+            raise RuntimeError(f"Missing required header: {n}")
+    return idx
+
+def claim_row(ws):
+    z1 = (ws.acell("Z1").value or "").strip().upper()
+    z2 = (ws.acell("Z2").value or "").strip()
+    if z1 != "RUN":
+        print(f"GATE CLOSED (Z1={z1!r}). Sleeping {POLL}s.", flush=True)
+        return None, None, None
+
+    vals = ws.get_all_values()
+    if not vals or len(vals) < 2:
+        print("No data rows.", flush=True)
+        return None, None, None
+    idx = header_map(vals)
+
+    for r in range(1, len(vals)):  # 0=header
+        row = vals[r]
+        status = (row[idx["status"]] if idx["status"] < len(row) else "").strip().lower()
+        batch_id = (row[idx["batch_id"]] if idx["batch_id"] < len(row) else "").strip()
+        url = (row[idx["website_url"]] if idx["website_url"] < len(row) else "").strip()
+        if status == "pending" and (z2 == "" or batch_id == z2) and url:
+            try:
+                attempts = row[idx["attempts"]].strip()
+                attempts_i = int(attempts) if attempts.isdigit() else 0
+            except Exception:
+                attempts_i = 0
+            ws.update_cell(r+1, idx["status"]+1, "processing")
+            ws.update_cell(r+1, idx["last_attempt_at"]+1, now_iso())
+            ws.update_cell(r+1, idx["attempts"]+1, str(attempts_i+1))
+            print(f"CLAIMED row {r+1} batch={batch_id} url={url}", flush=True)
+            return r+1, idx, url
+    print("No pending rows matching Z2. Sleeping.", flush=True)
+    return None, None, None
+
+def run_job(url):
+    print(f"RUN ./run_with_overlay.sh {url}", flush=True)
+    try:
+        p = subprocess.run(
+            ["/bin/bash", "-lc", f"cd /app && ./run_with_overlay.sh '{url}'"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=1800
+        )
+    except subprocess.TimeoutExpired:
+        return None, None, "timeout"
+
+    out = p.stdout or ""
+    print(out, flush=True)
+
+    video = None
+    gif = None
+
+    m1 = re.search(r"(?:VIDEO_URL|video_url|videoLink|video link|video):\s*(https?://\S+)", out, re.I)
+    if m1: video = m1.group(1)
+    m2 = re.search(r"(?:GIF_URL|gif_url|gifLink|gif link|gif):\s*(https?://\S+)", out, re.I)
+    if m2: gif = m2.group(1)
+
+    if not video:
+        for u in re.findall(r"https?://\S+", out):
+            if "watch" in u or "videodelivery" in u or "cloudflare" in u:
+                video = u; break
+    if not gif and video:
+        for u in re.findall(r"https?://\S+", out):
+            if u.lower().endswith(".gif"):
+                gif = u; break
+
+    err = None if p.returncode == 0 else f"exit={p.returncode}"
+    if not video:
+        err = err or "no_video_url_found"
+    return video, gif, err
+
+def write_success(ws, rownum, idx, video, gif):
+    ws.update_cell(rownum, idx["video_link"]+1, video or "")
+    if gif:
+        ws.update_cell(rownum, idx["gif_link"]+1, gif)
+    ws.update_cell(rownum, idx["error_reason"]+1, "")
+    ws.update_cell(rownum, idx["status"]+1, "ready")
+    print(f"WRITEBACK row {rownum}: status=ready", flush=True)
+
+def write_error(ws, rownum, idx, reason):
+    ws.update_cell(rownum, idx["error_reason"]+1, (reason or "unknown")[:500])
+    ws.update_cell(rownum, idx["status"]+1, "error")
+    print(f"WRITEBACK row {rownum}: status=error reason={reason}", flush=True)
+
+def poll_once():
+    try:
+        ws = get_ws()
+        rownum, idx, url = claim_row(ws)
+        if not rownum:
+            return
+        video, gif, err = run_job(url)
+        if err:
+            write_error(ws, rownum, idx, err)
+        else:
+            write_success(ws, rownum, idx, video, gif)
+    except Exception as e:
+        print(f"CRASH: {e}", flush=True)
+
+def health():
+    print("health=ok")
+
+def main():
+    print(f"BOOT: poller running. POLL_INTERVAL_SEC={POLL}", flush=True)
+    while True:
+        poll_once()
+        time.sleep(POLL)
+
+if __name__ == "__main__":
+    if "--health" in sys.argv:
+        health(); sys.exit(0)
+    main()

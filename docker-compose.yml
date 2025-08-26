@@ -1,0 +1,24 @@
+services:
+  app:
+    env_file:
+      - .env
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: outreach-app
+    extra_hosts:
+      - "vaughan.sewersquad.plumbing-specialists.com:35.226.196.208"
+    restart: unless-stopped
+    volumes:
+      - /data:/data
+      - /root/outreach/assets:/app/assets
+      - /usr/local/bin/deploy_one.sh:/usr/local/bin/deploy_one.sh:ro
+      - /srv/hosting:/srv/hosting
+      - /srv/render-outs:/srv/render-outs
+      - /root/.ssh:/root/.ssh:ro
+      - /root/.gitconfig:/root/.gitconfig:ro   # <-- added this line
+    healthcheck:
+      test: ["CMD","python","-m","main","--health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

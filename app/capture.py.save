@@ -1,0 +1,194 @@
+import os, subprocess, argparse, shutil
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+def sh(cmd): subprocess.run(cmd, check=True)
+
+def env_i(name, default):
+    try:
+        return int(os.getenv(name, str(default)))
+    except Exception:
+        return default
+
+def env_f(name, default):
+    try:
+        return float(os.getenv(name, str(default)))
+    except Exception:
+        return default
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--url", required=True)
+    ap.add_argument("--out", required=True)  # MP4 path
+    args = ap.parse_args()
+
+    # Viewport / timeouts
+    W = env_i("SCROLL_VIEWPORT_W", 1280)
+    H = env_i("SCROLL_VIEWPORT_H", 720)
+    LOAD_TIMEOUT_MS = env_i("PAGE_LOAD_TIMEOUT_MS", 30000)
+
+    # Human scroll tuning (override via .env)
+    cfg = {
+        "DOWN_SEC":            env_i("SCROLL_DOWN_SEC", 22),      # total time for descent
+        "UP_SPEED_MULT":       env_f("SCROLL_UP_SPEED_MULT", 1.75),# up = 1.75x speed (75% faster)
+        "BURST_MS":            env_i("SCROLL_BURST_MS", 1200),    # duration of each burst (down)
+        "REST_MIN":            env_i("SCROLL_REST_MS_MIN", 0),    # rests OFF by default
+        "REST_MAX":            env_i("SCROLL_REST_MS_MAX", 0),
+        "LONG_EVERY":          env_i("SCROLL_LONG_REST_EVERY", 0),
+        "LONG_MIN":            env_i("SCROLL_LONG_REST_MS_MIN", 0),
+        "LONG_MAX":            env_i("SCROLL_LONG_REST_MS_MAX", 0),
+        "BACKSTEP_PCT":        env_i("SCROLL_BACKSTEP_PCT", 0),   # reread backstep OFF
+        "BACKSTEP_MAX_PX":     env_i("SCROLL_BACKSTEP_MAX_PX", 60),
+        "CHUNK_MIN_VH":        env_i("SCROLL_CHUNK_MIN_VH", 60),
+        "CHUNK_MAX_VH":        env_i("SCROLL_CHUNK_MAX_VH", 110),
+        "FINAL_HOLD_MS":       env_i("SCROLL_FINAL_HOLD_MS", 400),   # freeze at top (keep)
+        "BOTTOM_HOLD_MS":      env_i("SCROLL_BOTTOM_HOLD_MS", 1000), # 1s hold at bottom
+        "INITIAL_HOLD_MS":     env_i("SCROLL_INITIAL_HOLD_MS", 800), # initial hold (keep)
+    }
+
+    out_mp4 = Path(args.out)
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    tmp_webm = Path("/data/tmp_capture.webm")
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(
+            headless=True,
+            args=[
+                "--autoplay-policy=no-user-gesture-required",
+                "--disable-blink-features=AutomationControlled",
+            ],
+        )
+        context = browser.new_context(
+            viewport={"width": W, "height": H},
+            record_video_dir=str(tmp_webm.parent),
+            record_video_size={"width": W, "height": H},
+            user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome Safari",
+        )
+        page = context.new_page()
+        page.goto(args.url, timeout=LOAD_TIMEOUT_MS, wait_until="networkidle")
+        if cfg["INITIAL_HOLD_MS"] > 0:
+            page.wait_for_timeout(cfg["INITIAL_HOLD_MS"])
+
+        # Human-like scroll: bursts with easing (rests only if >0), bottom hold, then bursty ascent faster.
+        page.evaluate("""
+async (cfg) => {
+  const clamp = (n,min,max)=>Math.min(Math.max(n,min),max);
+  const sleep = ms => new Promise(r=>setTimeout(r, ms));
+  const ease  = t => (t<0.5) ? 4*t*t*t : 1 - Math.pow(-2*t+2,3)/2; // cubic ease-in-out
+
+  const {
+    DOWN_SEC, UP_SPEED_MULT, BURST_MS, REST_MIN, REST_MAX,
+    LONG_EVERY, LONG_MIN, LONG_MAX,
+
+    BACKSTEP_PCT, BACKSTEP_MAX_PX,
+    CHUNK_MIN_VH, CHUNK_MAX_VH,
+    FINAL_HOLD_MS, BOTTOM_HOLD_MS
+  } = cfg;
+
+  const vh    = window.innerHeight;
+  const doc   = document.documentElement;
+  const total = Math.max(0, doc.scrollHeight - vh);
+  const endDown = performance.now() + DOWN_SEC*1000;
+  let burstCount = 0;
+
+  // === DESCENT (bursty) ===
+  while (performance.now() < endDown && window.scrollY < total - 2) {
+    const y0 = window.scrollY;
+    const chunkVH = Math.random()*(CHUNK_MAX_VH-CHUNK_MIN_VH) + CHUNK_MIN_VH;
+    const chunk = clamp(Math.round(vh * chunkVH/100), 80, Math.max(80, total));
+    const y1 = Math.min(total, y0 + chunk);
+
+    const dur = BURST_MS * (0.85 + Math.random()*0.3); // ±15%
+    const start = performance.now();
+    while (true) {
+      const t = (performance.now() - start) / dur;
+      if (t >= 1) break;
+      const cur = Math.round(y0 + (y1 - y0) * ease(t));
+      window.scrollTo(0, cur);
+      await sleep(16);
+      if (window.scrollY >= total) break;
+    }
+    window.scrollTo(0, y1);
+
+    burstCount++;
+
+    // rests only if >0
+    let rest = Math.round(REST_MIN + Math.random()*(REST_MAX-REST_MIN));
+    if (LONG_EVERY > 0 && burstCount % LONG_EVERY === 0) {
+      rest += Math.round(LONG_MIN + Math.random()*(LONG_MAX-LONG_MIN));
+    }
+    if (rest > 0) await sleep(rest);
+
+    // optional tiny backstep (usually off)
+    if (BACKSTEP_PCT > 0 && Math.random()*100 < BACKSTEP_PCT) {
+      const back = Math.min(BACKSTEP_MAX_PX, Math.round(vh * 0.04));
+      window.scrollBy(0, -back);
+      await sleep(80 + Math.random()*120);
+    }
+  }
+
+  // Hold at bottom if reached
+  if (window.scrollY >= total - 2 && BOTTOM_HOLD_MS > 0) {
+    await sleep(BOTTOM_HOLD_MS);
+  }
+
+  // === ASCENT (bursty, same feel, 1.75x speed) ===
+  const upMult = Math.max(0.1, UP_SPEED_MULT || 1.75);
+  const burstUp = Math.max(50, Math.round(BURST_MS / upMult)); // shorter bursts = faster
+
+  while (window.scrollY > 2) {
+    const y0 = window.scrollY;
+    const chunkVH = Math.random()*(CHUNK_MAX_VH-CHUNK_MIN_VH) + CHUNK_MIN_VH;
+    const chunk = clamp(Math.round(vh * chunkVH/100), 80, Math.max(80, y0));
+    const y1 = Math.max(0, y0 - chunk);
+
+    const dur = burstUp * (0.85 + Math.random()*0.3);
+    const start = performance.now();
+    while (true) {
+      const t = (performance.now() - start) / dur;
+      if (t >= 1) break;
+      const cur = Math.round(y0 + (y1 - y0) * ease(t));
+      window.scrollTo(0, cur);
+      await sleep(16);
+      if (window.scrollY <= 0) break;
+    }
+    window.scrollTo(0, y1);
+
+    // no rests on the way up unless you set >0
+    let restUp = Math.round(REST_MIN + Math.random()*(REST_MAX-REST_MIN));
+    if (restUp > 0) await sleep(Math.round(restUp / upMult));
+  }
+  window.scrollTo(0, 0);
+
+  // final freeze
+  if (FINAL_HOLD_MS > 0) await sleep(FINAL_HOLD_MS);
+}
+""", cfg)
+
+        # finalize and persist the recorded video
+        video = page.video
+        page.close()
+        try:
+            video.save_as(str(tmp_webm))
+        except Exception:
+            tmp = video.path()
+            shutil.copy(tmp, tmp_webm)
+        context.close()
+        browser.close()
+
+    # Transcode to MP4 for overlay pipeline
+    if out_mp4.exists():
+        out_mp4.unlink()
+    sh([
+        "ffmpeg","-y","-i", str(tmp_webm),
+        "-r","30","-c:v","libx264","-preset","veryfast","-crf","20","-pix_fmt","yuv420p",
+        "-c:a","aac","-b:a","128k","-movflags","+faststart",
+        str(out_mp4)
+    ])
+    try:
+        tmp_webm.unlink()
+    except Exception:
+        pass
+
+if __name__ == "__main__":
+    main()
