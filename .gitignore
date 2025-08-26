@@ -25,3 +25,8 @@ outreach_full_bundle*.txt
 updated_outreach_full_bundle*.txt
 *.tgz
 *.tar.gz
+outreach_full_bundle*.txt
+updated_outreach_full_bundle*.txt
+outreach_context*.txt
+*.tgz
+*.tar.gz
