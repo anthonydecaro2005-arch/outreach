@@ -6,3 +6,12 @@ __pycache__/
 *.log
 .DS_Store
 /data/
+outreach_backup_*.tar.gz
+outreach-support-*.tgz
+app/venv/
+
+outreach_backup_*.tar.gz
+outreach-support-*.tgz
+app/venv/
+*.tgz
+*.tar.gz
